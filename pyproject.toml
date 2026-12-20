@@ -1,0 +1,29 @@
+[project]
+name = "dwellfi-email-agent"
+version = "0.1.0"
+description = "An AI agent that answers email threads, using any attached documents."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "agentmail>=2.0.33",
+    "celery[redis]>=5.7.0",
+    "fastapi>=0.168.3",
+    "google-adk>=2.17.1",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "pymupdf4llm>=2.3",
+    "sqlalchemy>=2.1.10",
+    "svix>=2.11.2",
+    "tavily-python>=0.8.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
