@@ -22,8 +22,12 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     # Used only when the main model is rate-limited or overloaded. Empty disables it.
     gemini_fallback_model: str = "gemini-3.1-flash-lite"
-    # How long to wait for the main model before switching to the fallback.
-    gemini_primary_timeout_seconds: float = 30
+    # Longest wait for one agent step (a model reply or a tool call). Past it, the main
+    # model switches to the fallback; the fallback fails the attempt and the job retries.
+    agent_step_timeout_seconds: float = 45
+    agent_fallback_step_timeout_seconds: float = 90
+    # Longest a whole job may take, so one stuck email can't block the worker.
+    job_timeout_seconds: float = 240
 
     # Web search for the agent (tavily.com). Empty disables the search tool.
     tavily_api_key: str = ""
@@ -35,6 +39,11 @@ class Settings(BaseSettings):
 
     # Comma-separated senders or domains; empty means reply to anyone.
     allowed_senders: str = ""
+    # Emails answered per sender per hour, and in total per day (UTC). The rest are skipped.
+    max_emails_per_sender_per_hour: int = 10
+    max_emails_per_day: int = 100
+    # Replies go to everyone on the email, unless it has more recipients than this.
+    max_reply_all_recipients: int = 10
 
     @property
     def allowed_sender_list(self) -> list[str]:

@@ -1,6 +1,6 @@
 """The email agent, built with Google ADK.
 
-A new ADK session for every email. The thread's earlier messages come from AgentMail
+A new ADK session for every run. The thread's earlier messages come from AgentMail
 and are put into the message, so nothing depends on what this process remembers: any
 worker can answer any follow-up, and a restart loses nothing.
 """
@@ -96,12 +96,13 @@ class EmailAgent:
         self,
         model: str,
         fallback_model: str | None = None,
-        primary_timeout: float = 30,
+        step_timeout: float = 45,
+        fallback_step_timeout: float = 90,
         web_search_enabled: bool = False,
     ):
-        self._primary_timeout = primary_timeout
+        self._step_timeout = step_timeout
+        self._fallback_step_timeout = fallback_step_timeout
         self._tools = [load_thread_attachment] + ([web_search] if web_search_enabled else [])
-        # Both models share one session store, so a fallback continues the same run.
         self._sessions = InMemorySessionService()
         # With a fallback ready, give the main model one quick retry and then switch,
         # instead of the client's default of long retries on a busy model.
@@ -127,6 +128,24 @@ class EmailAgent:
 
     async def reply(self, email: IncomingEmail) -> tuple[EmailReply, list[dict]]:
         """Answer one email. Returns the reply and the web sources the model was shown."""
+        message = build_message(email)
+        try:
+            return await self._attempt(self._primary, email, message, self._step_timeout)
+        except Exception as exc:
+            if self._fallback is None or not is_capacity_error(exc):
+                raise
+            logger.warning(
+                "%s is rate-limited, overloaded or too slow (%s); retrying with %s",
+                self._model, type(exc).__name__, self._fallback_model,
+            )
+        # A fresh session, not the failed one: a run cut off mid-way can leave a tool
+        # call without its result, which the model would reject. Tools may run again.
+        return await self._attempt(self._fallback, email, message, self._fallback_step_timeout)
+
+    async def _attempt(
+        self, runner: Runner, email: IncomingEmail, message: types.Content, step_timeout: float
+    ) -> tuple[EmailReply, list[dict]]:
+        """One run in its own session, deleted afterwards."""
         # The tools read the conversation's ids from here, never from the model.
         session = await self._sessions.create_session(
             app_name=APP_NAME,
@@ -139,67 +158,48 @@ class EmailAgent:
             },
         )
         try:
-            reply = await self._reply(email, session.id)
+            final_text = await self._run(runner, email, session.id, message, step_timeout)
             final = await self._sessions.get_session(
                 app_name=APP_NAME, user_id=email.sender_email, session_id=session.id
             )
-            return reply, list(final.state.get(STATE_SOURCES, []))
+            return EmailReply.model_validate_json(final_text), list(
+                final.state.get(STATE_SOURCES, [])
+            )
         finally:
             await self._sessions.delete_session(
                 app_name=APP_NAME, user_id=email.sender_email, session_id=session.id
             )
-
-    async def _reply(self, email: IncomingEmail, session_id: str) -> EmailReply:
-        message = build_message(email)
-        try:
-            primary_run = self._run(self._primary, email, session_id, message)
-            if self._fallback is None:
-                final_text = await primary_run
-            else:
-                # Don't let a hanging main model hold the reply up while a fallback is ready.
-                final_text = await asyncio.wait_for(primary_run, self._primary_timeout)
-        except Exception as exc:
-            if self._fallback is None or not is_capacity_error(exc):
-                raise
-            logger.warning(
-                "%s is rate-limited, overloaded or too slow (%s); retrying with %s",
-                self._model, type(exc).__name__, self._fallback_model,
-            )
-            # The failed run usually saved the email to the session already, so continue
-            # that session instead of adding the same email a second time.
-            saved = await self._email_saved(email, session_id, message)
-            final_text = await self._run(
-                self._fallback, email, session_id, None if saved else message
-            )
-        return EmailReply.model_validate_json(final_text)
 
     async def _run(
         self,
         runner: Runner,
         email: IncomingEmail,
         session_id: str,
-        message: types.Content | None,
+        message: types.Content,
+        step_timeout: float,
     ) -> str:
+        """Run the agent, allowing each step (one model reply or one tool call) step_timeout.
+
+        A limit per step rather than for the whole run, so a run that searches and reads
+        a file isn't mistaken for a hanging model.
+        """
         final_text = ""
-        async for event in runner.run_async(
-            user_id=email.sender_email,
-            session_id=session_id,
-            new_message=message,
-        ):
-            if event.is_final_response() and event.content and event.content.parts:
-                final_text = "".join(part.text or "" for part in event.content.parts)
+        events = runner.run_async(
+            user_id=email.sender_email, session_id=session_id, new_message=message
+        )
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(anext(events), step_timeout)
+                except StopAsyncIteration:
+                    break
+                if event.is_final_response() and event.content and event.content.parts:
+                    final_text = "".join(part.text or "" for part in event.content.parts)
+        finally:
+            await events.aclose()
         if not final_text:
             raise AgentError("Agent returned no response")
         return final_text
-
-    async def _email_saved(
-        self, email: IncomingEmail, session_id: str, message: types.Content
-    ) -> bool:
-        session = await self._sessions.get_session(
-            app_name=APP_NAME, user_id=email.sender_email, session_id=session_id
-        )
-        user_events = [e for e in (session.events if session else []) if e.author == "user"]
-        return bool(user_events) and user_events[-1].content == message
 
 
 @lru_cache
@@ -212,6 +212,7 @@ def get_email_agent() -> EmailAgent:
     return EmailAgent(
         model=settings.gemini_model,
         fallback_model=settings.gemini_fallback_model or None,
-        primary_timeout=settings.gemini_primary_timeout_seconds,
+        step_timeout=settings.agent_step_timeout_seconds,
+        fallback_step_timeout=settings.agent_fallback_step_timeout_seconds,
         web_search_enabled=bool(settings.tavily_api_key),
     )

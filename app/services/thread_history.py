@@ -5,6 +5,7 @@ loses nothing. The text of earlier messages is always given to the agent; earlie
 attachments are only listed by name, and the agent loads one with a tool when it needs it.
 """
 
+from datetime import UTC, datetime
 from email.utils import parseaddr
 
 from app.agent.schemas import ThreadAttachment
@@ -14,6 +15,13 @@ from app.services.attachments import file_kind
 MAX_MESSAGES = 20  # fetched from AgentMail, newest first
 HISTORY_BUDGET_CHARS = 8000  # all earlier messages together
 MAX_MESSAGE_CHARS = 2000  # any one message
+
+
+def _time(value: str | None) -> datetime:
+    """Parse an AgentMail timestamp. Compare these, not the strings: precision varies."""
+    if not value:
+        return datetime.min.replace(tzinfo=UTC)
+    return datetime.fromisoformat(value)
 
 
 def _render(message: dict, own_address: str) -> str:
@@ -33,17 +41,23 @@ def _render(message: dict, own_address: str) -> str:
 
 
 def load_thread_history(
-    inbox_id: str, thread_id: str, current_message_id: str
+    inbox_id: str, thread_id: str, current_message_id: str, current_timestamp: str
 ) -> tuple[str, list[ThreadAttachment]]:
     """Return (earlier messages as text, oldest first; attachments in earlier messages).
 
+    Only messages sent before the current one: if the sender wrote again before this
+    job ran, that newer email is answered by its own job and must not leak in here.
     Messages are added newest first until the budget runs out, so the most recent
     context always fits. Empty for the first email in a thread.
     """
     thread = get_agentmail().inboxes.threads.get(inbox_id, thread_id, limit=MAX_MESSAGES)
     messages = [m.model_dump(by_alias=True, mode="json") for m in thread.messages]
-    earlier = [m for m in messages if m["message_id"] != current_message_id]
-    earlier.sort(key=lambda m: m.get("timestamp") or "", reverse=True)
+    cutoff = _time(current_timestamp)
+    earlier = [
+        m for m in messages
+        if m["message_id"] != current_message_id and _time(m.get("timestamp")) < cutoff
+    ]
+    earlier.sort(key=lambda m: _time(m.get("timestamp")), reverse=True)
 
     rendered: list[str] = []
     used = 0

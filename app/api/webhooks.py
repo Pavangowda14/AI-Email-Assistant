@@ -6,8 +6,10 @@ attachments, the LLM, sending the reply) happens in the Celery worker.
 
 import json
 import logging
+from email.utils import parseaddr
 
 from fastapi import APIRouter, HTTPException, Request
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from starlette.concurrency import run_in_threadpool
 from svix.webhooks import Webhook, WebhookVerificationError
@@ -16,6 +18,7 @@ from app.agent.guardrails import skip_reason
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import EmailJob, JobStatus
+from app.services.rate_limit import over_limit
 from app.worker.tasks import process_email_job
 
 logger = logging.getLogger(__name__)
@@ -24,10 +27,14 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 def verify_signature(raw_body: bytes, headers: dict[str, str]) -> None:
     """Reject requests that weren't signed by AgentMail (Svix)."""
-    secret = get_settings().agentmail_webhook_secret
+    settings = get_settings()
+    secret = settings.agentmail_webhook_secret
     if not secret:
-        # Only until the webhook is registered and its secret is in .env.
-        logger.warning("AGENTMAIL_WEBHOOK_SECRET not set; skipping signature check")
+        # Fail closed: without the secret anyone could post fake emails. Local only.
+        if settings.app_env != "local":
+            logger.error("AGENTMAIL_WEBHOOK_SECRET is not set; rejecting the webhook")
+            raise HTTPException(status_code=503, detail="Webhook secret not configured")
+        logger.warning("AGENTMAIL_WEBHOOK_SECRET not set; skipping the check (local only)")
         return
     try:
         Webhook(secret).verify(raw_body, headers)
@@ -56,6 +63,20 @@ def create_job(event_id: str, message: dict, skip: str | None) -> int | None:
     return job_id
 
 
+def apply_rate_limit(job_id: int, sender: str) -> str | None:
+    """Count the new email; if it's over a limit, mark its job skipped. Returns the reason."""
+    reason = over_limit(sender)
+    if reason:
+        with SessionLocal() as db:
+            db.execute(
+                update(EmailJob)
+                .where(EmailJob.id == job_id)
+                .values(status=JobStatus.SKIPPED, error=reason)
+            )
+            db.commit()
+    return reason
+
+
 @router.post("/agentmail")
 async def agentmail_webhook(request: Request) -> dict:
     # The signature covers the exact bytes sent, so read the raw body before parsing JSON.
@@ -67,14 +88,23 @@ async def agentmail_webhook(request: Request) -> dict:
         return {"status": "ignored", "event_type": event.get("event_type")}
 
     message = event["message"]
+    settings = get_settings()
+    # An AgentMail account can have several inboxes; answer only on ours.
+    if message.get("inbox_id", "").lower() != settings.agentmail_inbox_id.lower():
+        logger.info("Ignoring an email for another inbox: %s", message.get("inbox_id"))
+        return {"status": "ignored", "reason": "other inbox"}
     # Guardrails before the LLM: our own mail, automated senders, bulk mail, allowlist.
     # Skipped emails are still recorded, so "why wasn't I answered?" has an answer.
-    skip = skip_reason(message, message["inbox_id"], get_settings().allowed_sender_list)
+    skip = skip_reason(message, message["inbox_id"], settings.allowed_sender_list)
 
     job_id = await run_in_threadpool(create_job, event["event_id"], message, skip)
     if job_id is None:
         logger.info("Duplicate webhook for event %s, ignored", event["event_id"])
         return {"status": "duplicate"}
+    if not skip:
+        # Counted after the duplicate check, so a retried webhook isn't counted twice.
+        sender = parseaddr(message.get("from") or "")[1].lower()
+        skip = await run_in_threadpool(apply_rate_limit, job_id, sender)
     if skip:
         logger.info("Job %s skipped: %s", job_id, skip)
         return {"status": "skipped", "reason": skip}

@@ -22,7 +22,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="DwellFi Email Agent",
+    title="Email Agent",
     description="Answers email threads using any attached documents.",
     version="0.1.0",
     lifespan=lifespan,

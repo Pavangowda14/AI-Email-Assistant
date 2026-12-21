@@ -499,7 +499,7 @@ wheels = [
 ]
 
 [[package]]
-name = "dwellfi-email-agent"
+name = "email-agent"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
@@ -511,6 +511,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "pymupdf4llm" },
+    { name = "redis" },
     { name = "sqlalchemy" },
     { name = "svix" },
     { name = "tavily-python" },
@@ -532,6 +533,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.10" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pymupdf4llm", specifier = ">=2.3" },
+    { name = "redis", specifier = ">=8.2.1" },
     { name = "sqlalchemy", specifier = ">=2.1.10" },
     { name = "svix", specifier = ">=2.11.2" },
     { name = "tavily-python", specifier = ">=0.8.5" },

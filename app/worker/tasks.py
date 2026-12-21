@@ -6,6 +6,7 @@ The database is the source of truth; a queue message only says "look at job N".
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 
 from sqlalchemy import func, select, update
 
@@ -24,7 +25,13 @@ logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 60  # 1 minute after the first failure, 2 after the second
+# Longer than the job time limit, so the sweeper never re-queues a job that is still running.
 STUCK_AFTER = timedelta(minutes=10)
+FAILURE_NOTICE = (
+    "Hello,\n\n"
+    "Sorry, I couldn't process your email because of a technical problem on my side. "
+    "Please try sending it again a little later."
+)
 
 # One event loop for the life of the worker process. The Gemini client keeps
 # connections tied to the loop it was first used on, so don't create a new loop per job.
@@ -76,22 +83,46 @@ def _answer(inbox_id: str, message_id: str, event_id: str) -> tuple[str, str]:
     )
     documents, skipped = load_documents(inbox_id, message_id, message.get("attachments") or [])
     # The thread's memory is AgentMail, not this process, so any worker can answer.
-    history, earlier_files = load_thread_history(inbox_id, message["thread_id"], message_id)
+    history, earlier_files = load_thread_history(
+        inbox_id, message["thread_id"], message_id, message["timestamp"]
+    )
     email = to_incoming_email(message, documents, skipped, history, earlier_files)
     logger.info(
         "Answering %r from %s: %d file(s), %d skipped, %d chars of history, %d earlier file(s)",
         email.subject, email.sender_email, len(documents), len(skipped),
         len(history), len(earlier_files),
     )
-    reply, sources = _loop.run_until_complete(get_email_agent().reply(email))
+    # Celery's own time limits don't work with the solo pool, so enforce one here.
+    # The AgentMail and download calls have their own HTTP timeouts.
+    reply, sources = _loop.run_until_complete(
+        asyncio.wait_for(get_email_agent().reply(email), get_settings().job_timeout_seconds)
+    )
     sent = client.inboxes.messages.reply(
         inbox_id=inbox_id,
         message_id=message_id,
         text=compose_email(reply, get_settings().agent_signature, sources),
+        reply_all=_reply_all(message, inbox_id),
         # Same key on every retry, so AgentMail never sends this reply twice.
         idempotency_key=event_id,
     )
     return reply.status, sent.message_id
+
+
+def _reply_all(message: dict, inbox_id: str) -> bool:
+    """Keep everyone on the thread in the loop, unless the list is suspiciously long.
+
+    Without a cap, anyone could CC hundreds of addresses and use the agent to spam them.
+    """
+    recipients = {
+        parseaddr(address)[1].lower()
+        for address in (message.get("to") or []) + (message.get("cc") or [])
+    } - {inbox_id.lower(), ""}
+    limit = get_settings().max_reply_all_recipients
+    if len(recipients) > limit:
+        logger.warning("%d recipients (limit %d): replying to the sender only",
+                       len(recipients), limit)
+        return False
+    return True
 
 
 def _record_failure(job_id: int, exc: Exception) -> None:
@@ -103,6 +134,32 @@ def _record_failure(job_id: int, exc: Exception) -> None:
         db.commit()
     if status == JobStatus.QUEUED:
         process_email_job.apply_async((job_id,), countdown=RETRY_DELAY_SECONDS * attempts)
+    else:
+        _send_failure_notice(job_id)
+
+
+def _send_failure_notice(job_id: int) -> None:
+    """Tell the sender we couldn't answer, instead of leaving them with silence."""
+    with SessionLocal() as db:
+        job = db.get(EmailJob, job_id)
+        if job.reply_message_id:  # an answer already went out
+            return
+        inbox_id, message_id, event_id = job.inbox_id, job.message_id, job.event_id
+    try:
+        sent = get_agentmail().inboxes.messages.reply(
+            inbox_id=inbox_id,
+            message_id=message_id,
+            text=f"{FAILURE_NOTICE}\n\n{get_settings().agent_signature}",
+            # Its own key: never sent twice, and never mistaken for the real answer.
+            idempotency_key=f"{event_id}:failed",
+        )
+    except Exception:
+        logger.exception("Job %s: could not send the failure notice", job_id)
+        return
+    with SessionLocal() as db:
+        db.get(EmailJob, job_id).reply_message_id = sent.message_id
+        db.commit()
+    logger.info("Job %s failed; sent a failure notice to the sender", job_id)
 
 
 @celery_app.task(name="app.worker.tasks.sweep_stuck_jobs")
@@ -110,6 +167,7 @@ def sweep_stuck_jobs() -> int:
     """Re-queue jobs that haven't moved for too long: a crashed worker or a lost message."""
     cutoff = datetime.now(UTC) - STUCK_AFTER
     to_requeue: list[int] = []
+    gave_up: list[int] = []
     with SessionLocal() as db:
         stuck = db.scalars(
             select(EmailJob).where(
@@ -121,6 +179,7 @@ def sweep_stuck_jobs() -> int:
             if job.status == JobStatus.PROCESSING and job.attempts >= MAX_ATTEMPTS:
                 job.status = JobStatus.FAILED
                 job.error = "The worker stopped while processing, and no attempts were left."
+                gave_up.append(job.id)
             else:
                 job.status = JobStatus.QUEUED
                 to_requeue.append(job.id)
@@ -128,6 +187,8 @@ def sweep_stuck_jobs() -> int:
         db.commit()
     for job_id in to_requeue:
         process_email_job.delay(job_id)
+    for job_id in gave_up:
+        _send_failure_notice(job_id)
     if stuck:
         logger.warning("Sweeper: re-queued %d job(s), %d failed", len(to_requeue),
                        len(stuck) - len(to_requeue))
