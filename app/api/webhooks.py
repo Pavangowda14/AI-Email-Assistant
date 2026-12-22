@@ -110,7 +110,8 @@ async def agentmail_webhook(request: Request) -> dict:
         return {"status": "skipped", "reason": skip}
 
     try:
-        process_email_job.delay(job_id)
+        # Publishing to Redis is blocking I/O, so keep it off the event loop too.
+        await run_in_threadpool(process_email_job.delay, job_id)
     except Exception:
         # The job row is saved as queued, so the sweeper will enqueue it later.
         logger.exception("Could not enqueue job %s; the sweeper will retry it", job_id)

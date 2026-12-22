@@ -85,12 +85,14 @@ async def web_search(
     tasks, or for well-known facts that don't change.
 
     Args:
-        query: A short, general search phrase. Never include names, email addresses,
-            or any private details or document content from the email.
+        query: A short, plain search phrase, e.g. "USD to INR exchange rate today".
+            Never include a date, names, email addresses, or any private details or
+            document content from the email.
         topic: "finance" for rates, prices and markets; "news" for recent events;
             otherwise "general".
-        time_range: Limit results to the last "day", "week", "month" or "year". Set it
-            only when the question is about something recent.
+        time_range: Limit results to the last "day", "week", "month" or "year". Only
+            for news and events; never for live figures such as exchange rates or
+            prices, whose pages are always current.
 
     Returns:
         Results numbered by "id". Cite a result in your reply as [id].

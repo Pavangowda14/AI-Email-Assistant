@@ -17,6 +17,7 @@ from app.db import SessionLocal
 from app.models import EmailJob, JobStatus
 from app.services.agentmail_client import get_agentmail
 from app.services.attachments import load_documents
+from app.services.generated_files import to_email_attachments
 from app.services.inbound import to_incoming_email
 from app.services.thread_history import load_thread_history
 from app.worker.celery_app import celery_app
@@ -97,10 +98,14 @@ def _answer(inbox_id: str, message_id: str, event_id: str) -> tuple[str, str]:
     reply, sources = _loop.run_until_complete(
         asyncio.wait_for(get_email_agent().reply(email), get_settings().job_timeout_seconds)
     )
+    attachments = to_email_attachments(reply.attachments)
+    if attachments:
+        logger.info("Attaching %s", ", ".join(a["filename"] for a in attachments))
     sent = client.inboxes.messages.reply(
         inbox_id=inbox_id,
         message_id=message_id,
         text=compose_email(reply, get_settings().agent_signature, sources),
+        attachments=attachments or None,
         reply_all=_reply_all(message, inbox_id),
         # Same key on every retry, so AgentMail never sends this reply twice.
         idempotency_key=event_id,

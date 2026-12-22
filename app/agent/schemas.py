@@ -49,6 +49,29 @@ class IncomingEmail:
     earlier_attachments: tuple[ThreadAttachment, ...] = ()
 
 
+class GeneratedFile(BaseModel):
+    """A file the agent writes; our code builds it in the chosen format and attaches it."""
+
+    format: Literal["pdf", "docx", "xlsx", "csv", "txt", "md"] = Field(
+        description=(
+            "pdf: a finished document to read or print. docx: a Word document the sender "
+            "will edit. xlsx: a spreadsheet (each Markdown table becomes a sheet). csv: one "
+            "table of data. txt / md: plain text or Markdown."
+        )
+    )
+    filename: str = Field(description="Short descriptive file name, e.g. 'Q4-summary'.")
+    title: str = Field(
+        description="The document's title, shown at the top (or used as the sheet name)."
+    )
+    content: str = Field(
+        description=(
+            "The full file content in Markdown: '## ' headings, '- ' bullets, numbered "
+            "lists, **bold**, and pipe tables (for xlsx and csv, the data as pipe tables). "
+            "No HTML, no images, no title heading."
+        )
+    )
+
+
 class EmailReply(BaseModel):
     """What the model must return. Our code adds the signature."""
 
@@ -64,4 +87,12 @@ class EmailReply(BaseModel):
             "The reply email: a greeting line, then the body. "
             "No sign-off, no signature, no subject line."
         )
+    )
+    attachments: list[GeneratedFile] = Field(
+        default_factory=list,
+        description=(
+            "Files to attach to the reply (at most 3). Only when the sender asks for a "
+            "file or document, or when the answer is clearly better as one (a long report, "
+            "a table they will work with); otherwise an empty list."
+        ),
     )

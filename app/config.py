@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     # Web search for the agent (tavily.com). Empty disables the search tool.
     tavily_api_key: str = ""
     # Each search adds a model round trip (a few seconds) and costs a Tavily credit.
-    max_searches_per_email: int = 1
+    max_searches_per_email: int = 2
 
     # Added under every reply the agent sends.
     agent_signature: str = "Best regards,\nAI Email Assistant"
@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     # Comma-separated senders or domains; empty means reply to anyone.
     allowed_senders: str = ""
     # Emails answered per sender per hour, and in total per day (UTC). The rest are skipped.
-    max_emails_per_sender_per_hour: int = 10
+    max_emails_per_sender_per_hour: int = 100
     max_emails_per_day: int = 100
     # Replies go to everyone on the email, unless it has more recipients than this.
     max_reply_all_recipients: int = 10
