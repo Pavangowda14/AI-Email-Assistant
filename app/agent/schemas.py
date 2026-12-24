@@ -52,16 +52,17 @@ class IncomingEmail:
 class GeneratedFile(BaseModel):
     """A file the agent writes; our code builds it in the chosen format and attaches it."""
 
-    format: Literal["pdf", "docx", "xlsx", "csv", "txt", "md"] = Field(
+    format: Literal["pdf", "docx", "pptx", "xlsx", "csv", "html", "txt", "md"] = Field(
         description=(
             "pdf: a finished document to read or print. docx: a Word document the sender "
-            "will edit. xlsx: a spreadsheet (each Markdown table becomes a sheet). csv: one "
-            "table of data. txt / md: plain text or Markdown."
+            "will edit. pptx: a slide deck ('## ' headings start slides). xlsx: a "
+            "spreadsheet (each Markdown table becomes a sheet). csv: one table of data. "
+            "html: a web page. txt / md: plain text or Markdown."
         )
     )
     filename: str = Field(description="Short descriptive file name, e.g. 'Q4-summary'.")
     title: str = Field(
-        description="The document's title, shown at the top (or used as the sheet name)."
+        description="The document's title, shown at the top (the cover slide for pptx)."
     )
     content: str = Field(
         description=(

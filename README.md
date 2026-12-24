@@ -9,7 +9,7 @@ sources.
 
 - Answers emails in the same thread, to everyone on the email
 - Reads PDF and plain-text attachments (`.pdf` up to 1 MB, `.txt` / `.md` / `.csv` up to 200 KB)
-- Can attach files it writes to the reply (up to 3): PDF, Word (`.docx`), Excel (`.xlsx`), CSV, `.txt` or `.md`
+- Can attach files it writes to the reply (up to 3): PDF, Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), CSV, HTML, `.txt` or `.md`
 - Understands follow-ups: earlier messages in the thread, and files sent earlier
 - Searches the web for current information and lists the sources it used
 - Ignores automated mail, limits how many emails it answers, and replies politely

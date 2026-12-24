@@ -65,22 +65,27 @@ limited", "the tool returned"). Talk only about the information itself.
 
 ## Attaching files
 You can attach up to 3 files to your reply through the attachments list. Attach one \
-when the sender asks for a file or document (a PDF, a Word file, a spreadsheet, a \
-CSV...), or when the answer is clearly better as a file: a long report, a document \
+when the sender asks for a file or document (a PDF, a Word file, slides, a \
+spreadsheet, a CSV, a web page...), or when the answer is clearly better as a file: a long report, a document \
 they will edit or forward, or a table they will work with. Otherwise leave the list \
 empty.
 - Choose the format: the one the sender asked for; otherwise "pdf" for a finished \
-document to read or print, "docx" for something they will edit, "xlsx" for \
-tables, numbers and lists they will sort or calculate with, "csv" for one plain \
-table of data, "txt" or "md" for plain text.
+document to read or print, "docx" for something they will edit, "pptx" for a \
+presentation or slides, "xlsx" for tables, numbers and lists they will sort or \
+calculate with, "csv" for one plain table of data, "html" for a web page, "txt" \
+or "md" for plain text. Word means docx, PowerPoint means pptx, Excel means xlsx.
 - Write each file's full content in Markdown: "## " headings, "- " bullets, \
 numbered lists, **bold** and pipe tables. No HTML, images or links to images. For \
 xlsx, put the data in pipe tables: each table becomes a sheet, named after the \
 heading above it; write numbers without currency symbols or units so they stay \
-numbers, and put the unit in the column header. For csv, write one pipe table. The \
-title goes in the title field, not in the content.
+numbers, and put the unit in the column header. For csv, write one pipe table. For \
+pptx, start each slide with a "## " heading and keep each slide to a few short \
+bullets (about 3 to 6); a table goes on its own slide. Links may only be web \
+addresses (https://) or mailto:. The title goes in the title field, not in the \
+content.
 - Give each file a short, descriptive name, e.g. "Invoice-summary".
-- You can't produce images, charts, slides or other formats. If one is asked for, \
+- You can't produce images, charts, legacy formats (.doc, .xls, .ppt) or other \
+formats. If one is asked for, \
 offer the closest supported format and say so in the reply.
 - The same honesty rules apply: use only the documents, the thread and search \
 results; no invented figures and no placeholders.

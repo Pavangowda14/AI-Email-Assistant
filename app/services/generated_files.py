@@ -1,8 +1,9 @@
-"""Turn documents the agent wrote into email attachments: PDF, Word, Excel, CSV, text.
+"""Turn documents the agent wrote into email attachments: PDF, Word, PowerPoint, Excel,
+CSV, HTML and text.
 
 The model only writes text (Markdown, or CSV for .csv); this code decides what each file
-can contain. No raw HTML, images, formulas or macros come from model output, so a reply
-can't pull local files into a document or plant a formula in a spreadsheet.
+can contain. No raw HTML, scripts, images, formulas or macros come from model output, so a
+reply can't pull local files into a document, run code, or plant a formula in a spreadsheet.
 """
 
 import base64
@@ -17,6 +18,9 @@ from docx import Document as WordDocument
 from docx.shared import Pt
 from openpyxl import Workbook
 from openpyxl.styles import Font
+from pptx import Presentation
+from pptx.util import Inches
+from pptx.util import Pt as PptPt
 
 from app.agent.schemas import GeneratedFile
 
@@ -27,7 +31,9 @@ CONTENT_TYPES = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "csv": "text/csv",
+    "html": "text/html",
     "txt": "text/plain",
     "md": "text/markdown",
 }
@@ -40,7 +46,7 @@ def safe_filename(name: str, extension: str) -> str:
     return f"{stem or 'document'}.{extension}"
 
 
-# --- A small Markdown reader, shared by the Word and Excel builders ------------------
+# --- A small Markdown reader, shared by the Word, PowerPoint and Excel builders ------------------
 
 
 @dataclass
@@ -114,6 +120,23 @@ def parse_markdown(text: str) -> list[Block]:
     return blocks
 
 
+def inline_parts(text: str) -> list[tuple[str, str]]:
+    """Split a line into (text, style) pieces; style is "", "bold", "italic" or "code"."""
+    parts = []
+    for part in INLINE.split(text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            parts.append((part[2:-2], "bold"))
+        elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+            parts.append((part[1:-1], "code"))
+        elif part.startswith("*") and part.endswith("*") and len(part) > 2:
+            parts.append((part[1:-1], "italic"))
+        else:
+            parts.append((part, ""))
+    return parts
+
+
 def plain(text: str) -> str:
     """Inline Markdown markers removed: for spreadsheet cells and CSV."""
     return INLINE.sub(lambda m: m.group(0).strip("*`"), text)
@@ -140,17 +163,26 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;")
 
 
-def build_pdf(title: str, content: str) -> bytes:
+# Links may only point to web pages or email addresses: no javascript:, file: or data:.
+UNSAFE_LINK = re.compile(r'href="(?!https?://|mailto:)[^"]*"')
+
+
+def markdown_html(title: str, content: str) -> str:
+    """Markdown to HTML with no raw HTML, no images and only web/mailto links."""
     # Escape HTML first, so any tags in the content show as text instead of rendering.
     md = markdown.Markdown(extensions=["tables", "sane_lists", "fenced_code"])
     for pattern in ("image_link", "image_reference", "short_image_ref"):
         if pattern in md.inlinePatterns:
             md.inlinePatterns.deregister(pattern)
-    html = md.convert(_escape(content))
+    html = UNSAFE_LINK.sub('href="#"', md.convert(_escape(content)))
     if title.strip():
         html = f"<h1>{_escape(title.strip())}</h1>\n{html}"
+    return html
+
+
+def build_pdf(title: str, content: str) -> bytes:
     story = pymupdf.Story(
-        html=html,
+        html=markdown_html(title, content),
         user_css=PDF_CSS,
         archive=pymupdf.Archive(),  # empty: nothing outside the HTML can be loaded
     )
@@ -171,17 +203,14 @@ def build_pdf(title: str, content: str) -> bytes:
 
 
 def _add_runs(paragraph, text: str) -> None:
-    for part in INLINE.split(text):
-        if not part:
-            continue
-        if part.startswith("**") and part.endswith("**") and len(part) > 4:
-            paragraph.add_run(part[2:-2]).bold = True
-        elif part.startswith("`") and part.endswith("`") and len(part) > 2:
-            paragraph.add_run(part[1:-1]).font.name = "Courier New"
-        elif part.startswith("*") and part.endswith("*") and len(part) > 2:
-            paragraph.add_run(part[1:-1]).italic = True
-        else:
-            paragraph.add_run(part)
+    for part, style in inline_parts(text):
+        run = paragraph.add_run(part)
+        if style == "bold":
+            run.bold = True
+        elif style == "italic":
+            run.italic = True
+        elif style == "code":
+            run.font.name = "Courier New"
 
 
 def build_docx(title: str, content: str) -> bytes:
@@ -214,6 +243,96 @@ def build_docx(title: str, content: str) -> bytes:
                             run.bold = True
     buffer = io.BytesIO()
     doc.save(buffer)
+    return buffer.getvalue()
+
+
+# --- PowerPoint --------------------------------------------------------------------
+
+SLIDE_LINES = 8  # text lines per slide before it continues on the next one
+SLIDE_TABLE_ROWS = 12  # table rows per slide, header included
+
+
+def _pptx_runs(paragraph, text: str) -> None:
+    for part, style in inline_parts(text):
+        run = paragraph.add_run()
+        run.text = part
+        run.font.bold = style == "bold" or None
+        run.font.italic = style == "italic" or None
+        if style == "code":
+            run.font.name = "Courier New"
+
+
+def _slide_sections(title: str, content: str) -> list[tuple[str, list[Block]]]:
+    """Each '#' or '##' heading starts a slide; the blocks below it go on that slide."""
+    sections: list[tuple[str, list[Block]]] = []
+    for block in parse_markdown(content):
+        if block.kind == "heading" and block.level <= 2:
+            sections.append((plain(block.text), []))
+        else:
+            if not sections:
+                sections.append((title, []))
+            sections[-1][1].append(block)
+    return sections
+
+
+def _text_lines(blocks: list[Block]) -> list[tuple[str, bool]]:
+    """(line, is_subheading) for every non-table block."""
+    lines = []
+    for block in blocks:
+        if block.kind == "heading":
+            lines.append((block.text, True))
+        elif block.kind == "paragraph":
+            lines.append((block.text, False))
+        elif block.kind == "bullets":
+            lines += [(item, False) for item in block.items]
+        elif block.kind == "numbered":
+            lines += [(f"{n}. {item}", False) for n, item in enumerate(block.items, 1)]
+        elif block.kind == "code":
+            lines += [(f"`{line}`", False) for line in block.text.splitlines() if line.strip()]
+    return lines
+
+
+def _continued(heading: str, page: int) -> str:
+    return heading if page == 0 else f"{heading} (cont.)"
+
+
+def build_pptx(title: str, content: str) -> bytes:
+    deck = Presentation()  # the default 4:3 template
+    cover = deck.slides.add_slide(deck.slide_layouts[0])
+    cover.shapes.title.text = title.strip() or "Presentation"
+    cover.placeholders[1].text = ""
+    for heading, blocks in _slide_sections(title, content):
+        lines = _text_lines(blocks)
+        for page, start in enumerate(range(0, len(lines), SLIDE_LINES)):
+            slide = deck.slides.add_slide(deck.slide_layouts[1])  # title and content
+            slide.shapes.title.text = _continued(heading, page)
+            frame = slide.placeholders[1].text_frame
+            frame.word_wrap = True
+            for i, (line, is_subheading) in enumerate(lines[start : start + SLIDE_LINES]):
+                paragraph = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
+                _pptx_runs(paragraph, f"**{plain(line)}**" if is_subheading else line)
+                paragraph.font.size = PptPt(20)
+        for table_block in (b for b in blocks if b.kind == "table" and b.rows):
+            header, body = table_block.rows[0], table_block.rows[1:] or [[]]
+            width = max(len(row) for row in table_block.rows)
+            step = SLIDE_TABLE_ROWS - 1
+            for page, start in enumerate(range(0, len(body), step)):
+                rows = [header] + body[start : start + step]
+                slide = deck.slides.add_slide(deck.slide_layouts[5])  # title only
+                slide.shapes.title.text = _continued(heading, page)
+                table = slide.shapes.add_table(
+                    len(rows), width, Inches(0.5), Inches(1.6), Inches(9), Inches(0.4) * len(rows)
+                ).table
+                for r, row in enumerate(rows):
+                    for c in range(width):
+                        paragraph = table.cell(r, c).text_frame.paragraphs[0]
+                        _pptx_runs(paragraph, row[c] if c < len(row) else "")
+                        paragraph.font.size = PptPt(12)
+        if not blocks:  # a heading with nothing under it: a section divider slide
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            slide.shapes.title.text = heading
+    buffer = io.BytesIO()
+    deck.save(buffer)
     return buffer.getvalue()
 
 
@@ -304,6 +423,30 @@ def build_txt(title: str, content: str) -> bytes:
     return (header + content.strip() + "\n").encode("utf-8")
 
 
+HTML_CSS = """
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+       color: #222; background: #fff; margin: 0; }
+main { max-width: 820px; margin: 0 auto; padding: 32px 20px; }
+h1 { font-size: 1.8em; } h2 { margin-top: 1.6em; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+th, td { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
+th { background: #f2f2f2; }
+pre { background: #f6f6f6; padding: 12px; overflow-x: auto; }
+"""
+
+
+def build_html(title: str, content: str) -> bytes:
+    """A standalone web page: no scripts, no external resources."""
+    page = (
+        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{_escape(title.strip() or 'Document')}</title>\n"
+        f"<style>{HTML_CSS}</style>\n</head>\n"
+        f"<body>\n<main>\n{markdown_html(title, content)}\n</main>\n</body>\n</html>\n"
+    )
+    return page.encode("utf-8")
+
+
 def build_md(title: str, content: str) -> bytes:
     header = f"# {title.strip()}\n\n" if title.strip() else ""
     return (header + content.strip() + "\n").encode("utf-8")
@@ -312,6 +455,8 @@ def build_md(title: str, content: str) -> bytes:
 BUILDERS = {
     "pdf": build_pdf,
     "docx": build_docx,
+    "pptx": build_pptx,
+    "html": build_html,
     "xlsx": build_xlsx,
     "csv": build_csv,
     "txt": build_txt,

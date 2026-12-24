@@ -16,6 +16,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pymupdf4llm>=2.3",
     "python-docx>=1.1",
+    "python-pptx>=1.0",
     "redis>=8.2.1",
     "sqlalchemy>=2.1.10",
     "svix>=2.11.2",
